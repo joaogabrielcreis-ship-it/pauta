@@ -5,21 +5,23 @@
 //   GET  /article?id          corpo do artigo + grifos + ideia principal
 //   POST /highlight {id, text, note, hasGrifos} · /unhighlight {ids}
 //   POST /start {id, from} · /done {id, score, idea} · /undo {id, s, sc, ids} · /status {id, s}
-// Todas, menos /health, exigem o header x-pauta-pin igual a PAUTA_PIN (ou, sem ela, à senha do Safra).
+// Todas, menos /health, exigem o header x-pauta-pin com a senha do Pauta (PAUTA_PIN, ou o hash em pin.js).
 import { env } from "./env.js";
 import { NotionError, DS_ARTICLES, getDataSource, hasToken } from "./notion.js";
 import * as A from "./articles.js";
+import { PIN_HASH } from "./pin.js";
 
-const PIN = () => env("PAUTA_PIN") || env("CELLAR_PIN");
+const PIN = () => env("PAUTA_PIN") || PIN_HASH;
 
 async function sha256(s) {
   return new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(String(s))));
 }
+const hex = (h) => new Uint8Array(h.match(/../g).map((x) => parseInt(x, 16)));
 // comparação em tempo constante (sobre os hashes, que têm o mesmo tamanho)
 async function pinOk(given) {
-  const want = PIN();
-  if (!want || !given) return false;
-  const [a, b] = await Promise.all([sha256(given), sha256(want)]);
+  if (!given) return false;
+  const a = await sha256(given);
+  const b = env("PAUTA_PIN") ? await sha256(env("PAUTA_PIN")) : hex(PIN_HASH);
   let diff = 0;
   for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
   return diff === 0;

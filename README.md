@@ -29,7 +29,7 @@ dev-server.mjs               servidor local (npm run dev → http://localhost:51
 ## Backend
 Função `pauta` no projeto Supabase `personal` (o mesmo do Fila e do Safra), `verify_jwt` desligado (a senha é
 conferida na própria função). Segredos (Edge Functions → Secrets):
-- `PAUTA_PIN` — a senha do app. **Sem ela, vale a mesma senha do Safra** (`CELLAR_PIN`).
+- `PAUTA_PIN` — opcional. Sem ela, vale a senha cujo hash está em `server/pin.js` (a senha em si fica só em `LINK.txt`, fora do git).
 - `PAUTA_NOTION_TOKEN` — opcional; sem ele, usa o `NOTION_TOKEN` do Fila. A integração precisa estar conectada à
   base **Articles** (no Notion: base → `•••` → Conexões) e à base **Shelves**.
 
