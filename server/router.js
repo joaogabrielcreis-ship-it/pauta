@@ -1,6 +1,8 @@
 // Rotas do backend, iguais no servidor local (Node) e na função do Supabase (Deno).
 //   GET  /health              público: diz se a senha e o Notion estão configurados
 //   GET  /items?cursor&since  a pilha (compacta), em partes
+//   GET  /read?since&cursor   o que foi lido (para os Números)
+//   POST /dismiss {id} · /undismiss {id, s}   triagem
 //   GET  /shelves             { id: nome } das Shelves
 //   GET  /article?id          corpo do artigo + grifos + ideia principal
 //   POST /highlight {id, text, note, hasGrifos} · /unhighlight {ids}
@@ -45,6 +47,7 @@ export async function handle({ method, path, pin, body, q = {} }) {
     const route = `${method} ${path}`;
     let out;
     if (route === "GET /items") out = await A.items(q);
+    else if (route === "GET /read") out = await A.readList(q);
     else if (route === "GET /shelves") out = await A.shelves();
     else if (route === "GET /article") out = await A.article(q);
     else if (route === "POST /highlight") out = await A.highlight(body);
@@ -53,6 +56,8 @@ export async function handle({ method, path, pin, body, q = {} }) {
     else if (route === "POST /done") out = await A.done(body);
     else if (route === "POST /undo") out = await A.undo(body);
     else if (route === "POST /status") out = await A.setStatus(body);
+    else if (route === "POST /dismiss") out = await A.dismiss(body);
+    else if (route === "POST /undismiss") out = await A.undismiss(body);
     else throw err(404, "Rota inexistente.");
     return { status: 200, body: out };
   } catch (e) {

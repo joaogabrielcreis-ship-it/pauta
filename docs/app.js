@@ -13,7 +13,7 @@ const S = {
   f: { q: "", prio: false, lg: null, ty: null, sort: "new", show: 60 },
   art: null, item: null, started: false,
 };
-const PIN_KEY = "pauta-pin", POS_KEY = "pauta-pos-v1", SKIP_KEY = "pauta-skip-v1", PREF_KEY = "pauta-pref-v1";
+const PIN_KEY = "pauta-pin", POS_KEY = "pauta-pos-v1", SKIP_KEY = "pauta-skip-v1", QUEUE_KEY = "pauta-queue-v1", KEEP_KEY = "pauta-keep-v1", PREF_KEY = "pauta-pref-v1";
 const store = {
   get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } },
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
@@ -47,6 +47,7 @@ const SCORES = [["⭐️⭐️⭐️⭐️⭐️", "5"], ["⭐️⭐️ ⭐️ �
 const ICON = {
   link: '<path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/>',
   up: '<path d="M12 19V5M6 11l6-6 6 6"/>', down: '<path d="M12 5v14M6 13l6 6 6-6"/>',
+  sound: '<path d="M4 9v6h4l5 4V5L8 9zM16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/>',
   pause: '<path d="M9 5v14M15 5v14"/>', check: '<path d="M5 12.5l4.5 4.5L19 7"/>', share: '<path d="M12 3v12M7 8l5-5 5 5M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6"/>',
 };
 const icon = (k) => `<svg class="i" viewBox="0 0 24 24">${ICON[k]}</svg>`;
@@ -93,6 +94,82 @@ async function api(path, body) {
 }
 const qs = (o) => Object.entries(o).filter(([, v]) => v).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&");
 
+/* ================= sem internet: ações guardadas para enviar depois ================= */
+const queue = () => store.get(QUEUE_KEY) || [];
+const inQueue = (qid) => queue().some((q) => q.qid === qid);
+const dequeue = (qid) => { store.set(QUEUE_KEY, queue().filter((q) => q.qid !== qid)); syncLabel(); };
+function enqueue(path, body) {
+  const qid = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  store.set(QUEUE_KEY, [...queue(), { qid, path, body, t: S.items.get(body.id)?.t || S.item?.t || "" }]);
+  syncLabel();
+  return { queued: true, qid };
+}
+// grava agora ou, sem conexão, guarda. Se já há algo do mesmo artigo na fila, entra atrás para manter a ordem
+async function write(path, body) {
+  if (queue().some((q) => q.body.id === body.id)) { const r = enqueue(path, body); flush(); return r; }
+  try { return await api(path, body); }
+  catch (e) { if (e.net) return enqueue(path, body); throw e; }
+}
+const sent = {};   // respostas do que saiu da fila, para o Desfazer
+function flush() {
+  if (flush.p) return flush.p;
+  if (!queue().length) return Promise.resolve();
+  flush.p = (async () => {
+    const heads = {}, stuck = new Set();
+    for (const q of queue()) {
+      const id = q.body.id;
+      if (stuck.has(id) || !inQueue(q.qid)) continue;   // desfeito nesse meio-tempo, ou esperando o anterior
+      const body = q.path === "highlight" && heads[id] ? { ...q.body, hasGrifos: true } : q.body;
+      try {
+        const r = await api(q.path, body);
+        if (r.head) heads[id] = r.head;
+        sent[q.qid] = r;
+        const h = S.art && S.item?.id === id && S.art.highlights?.find((x) => x.qid === q.qid);
+        if (h) {
+          h.ids = r.ids; delete h.qid;
+          if (r.head) { S.art.hasGrifos = true; S.art.grifosHead = r.head; h.head = r.head; }
+          kv.set(artKey(id), S.art); redrawMarks();
+        }
+        dequeue(q.qid);
+      } catch (e) {
+        if (e.net || !store.get(PIN_KEY)) break;
+        stuck.add(id);
+        store.set(QUEUE_KEY, queue().map((x) => x.qid === q.qid ? { ...x, err: e.message } : x));
+      }
+    }
+  })().finally(() => { flush.p = null; syncLabel(); });
+  return flush.p;
+}
+// o que ainda não foi enviado vale mais que o que veio do Notion
+function applyQueue() {
+  for (const { path, body } of queue()) {
+    const x = S.items.get(body.id); if (!x) continue;
+    if (path === "done" || path === "dismiss") S.items.delete(body.id);
+    else if (path === "status") x.s = body.s;
+  }
+}
+function withPending(a, id) {
+  const have = new Set((a.highlights || []).map((h) => h.qid));
+  for (const q of queue()) if (q.path === "highlight" && q.body.id === id && !have.has(q.qid))
+    a.highlights = [...(a.highlights || []), { text: q.body.text, note: q.body.note || null, ids: null, qid: q.qid }];
+  return a;
+}
+const QNAME = { highlight: "Grifo", done: "Terminei", status: "Prioridade", dismiss: "Dispensar" };
+function openQueue() {
+  const l = queue();
+  openSheet(`<div class="eyebrow">Por enviar ao Notion</div><h2>${l.length} ${l.length === 1 ? "ação guardada" : "ações guardadas"}</h2>
+    <div class="list" style="margin-top:14px">${l.map((q) => `<button class="row tap" type="button" data-q="${q.qid}">
+      <span><span class="nm">${esc(QNAME[q.path] || q.path)}: ${esc(q.t)}</span><span class="meta">${esc(q.err || "Esperando conexão")}</span></span><span class="min">Descartar</span></button>`).join("")}</div>
+    <button class="btn primary big" type="button" id="qNow" style="margin-top:14px">Enviar agora</button>`, (root) => {
+    $$("[data-q]", root).forEach((b) => b.onclick = () => {
+      if (!confirm("Descartar esta ação sem enviar ao Notion?")) return;
+      dequeue(b.dataset.q); S.readAt = null; closeSheet(); sync();
+    });
+    $("#qNow", root).onclick = () => { closeSheet(); sync(); };
+  });
+}
+window.addEventListener("online", () => { if (store.get(PIN_KEY)) sync(true); });
+
 /* ================= dados ================= */
 async function saveItems() { await kv.set("items", { items: [...S.items.values()], readAt: S.readAt }); }
 
@@ -102,6 +179,7 @@ async function sync(quiet) {
   setSync("busy");
   S.loading = (async () => {
     try {
+      await flush();
       const full = !S.readAt;
       const since = full ? null : new Date(new Date(S.readAt) - 120000).toISOString();
       let cursor = null, readAt = null, got = 0;
@@ -118,7 +196,7 @@ async function sync(quiet) {
         if (full) { S.firstLoad = got; if (S.view === "hoje" && !S.items.size) renderHoje(); }
       } while (cursor);
       if (full) S.items = fresh;
-      S.readAt = readAt; S.firstLoad = null;
+      S.readAt = readAt; S.firstLoad = null; applyQueue();
       await saveItems();
       setSync("ok"); render();
       loadShelves();
@@ -148,7 +226,7 @@ function syncText() {
 }
 function syncLabel() {
   const todo = [...S.items.values()].filter((x) => x.s !== "done").length;
-  $("#viewSub").textContent = [todo ? `${num(todo)} na pilha` : "", syncText()].filter(Boolean).join(" · ");
+  $("#viewSub").textContent = [todo ? `${num(todo)} na pilha` : "", queue().length ? `${queue().length} por enviar` : "", syncText()].filter(Boolean).join(" · ");
 }
 
 /* ================= login ================= */
@@ -174,7 +252,7 @@ $("#loginForm").addEventListener("submit", async (e) => {
 });
 
 /* ================= navegação ================= */
-const TITLES = { hoje: "Hoje", pilha: "Pilha" };
+const TITLES = { hoje: "Hoje", pilha: "Pilha", numeros: "Números" };
 function go(v) {
   S.view = v;
   $$(".tabbar button").forEach((b) => b.classList.toggle("on", b.dataset.v === v));
@@ -186,7 +264,7 @@ $$(".tabbar button").forEach((b) => b.addEventListener("click", () => go(b.datas
 $("#syncBtn").addEventListener("click", () => sync());
 window.addEventListener("scroll", () => $(".head").classList.toggle("scrolled", window.scrollY > 8), { passive: true });
 function render() {
-  if (S.view === "hoje") renderHoje(); else renderPilha();
+  if (S.view === "hoje") renderHoje(); else if (S.view === "pilha") renderPilha(); else renderNumeros();
   syncLabel();
 }
 
@@ -240,7 +318,10 @@ function renderHoje() {
   const reading = [...S.items.values()].filter((x) => x.s === "ongoing")
     .sort((a, b) => (pos[b.id]?.t || 0) - (pos[a.id]?.t || 0));
   const { top, deep, total } = picks();
+  const nq = queue().length;
   root.innerHTML = `
+    ${nq ? `<button class="card note2 tap" type="button" id="qOpen"><span><b>${nq} por enviar</b><small>Ações guardadas neste aparelho</small></span><span class="go">Ver</span></button>` : ""}
+    ${new Date().getDay() === 0 ? `<button class="card note2 tap" type="button" id="wkOpen"><span><b>Sua semana</b><small>O que você leu e o que ficou</small></span><span class="go">Abrir</span></button>` : ""}
     ${reading.length ? `<div class="sect sm"><h2>Continuar</h2><span>${reading.length}</span></div>
       <div class="list">${reading.slice(0, S.allReading ? 99 : 3).map((x) => contRow(x, pos[x.id]?.p || 0)).join("")}</div>
       ${reading.length > 3 && !S.allReading ? `<button class="btn quiet more" type="button" id="allR">Ver os ${reading.length}</button>` : ""}` : ""}
@@ -253,6 +334,8 @@ function renderHoje() {
   $$("[data-b]", root).forEach((b) => b.onclick = () => { haptic(); S.budget = +b.dataset.b; savePref(); renderHoje(); });
   $$("[data-m]", root).forEach((b) => b.onclick = () => { haptic(); S.mood = b.dataset.m; savePref(); renderHoje(); });
   $$("[data-open]", root).forEach((b) => b.onclick = () => openReader(b.dataset.open));
+  $("#qOpen", root)?.addEventListener("click", openQueue);
+  $("#wkOpen", root)?.addEventListener("click", openWeek);
   $("#allR", root)?.addEventListener("click", () => { S.allReading = true; renderHoje(); });
   $$("[data-swap]", root).forEach((b) => b.onclick = () => { haptic(); skip(b.dataset.swap); renderHoje(); });
   // deixa os sugeridos prontos para ler sem internet
@@ -297,7 +380,9 @@ function renderPilha() {
   const cmp = { new: (a, b) => (b.c > a.c ? 1 : -1), old: (a, b) => (a.c > b.c ? 1 : -1), short: (a, b) => (mins(a) ?? 999) - (mins(b) ?? 999) }[f.sort];
   list.sort(cmp);
   const totalMin = list.reduce((s, x) => s + (mins(x) || 0), 0);
+  const tri = triageList().length;
   root.innerHTML = `
+    ${tri && !f.q ? `<button class="card note2 tap" type="button" id="triOpen"><span><b>Triagem</b><small>${num(tri)} ${tri === 1 ? "artigo passou" : "artigos passaram"} da validade</small></span><span class="go">Começar</span></button>` : ""}
     <div class="search glass"><svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
       <input type="search" id="q" placeholder="Título, autor, tema…" value="${esc(f.q)}" autocomplete="off"></div>
     <div class="chips">
@@ -310,6 +395,7 @@ function renderPilha() {
     <div class="sect sm"><h2>${num(list.length)} ${list.length === 1 ? "artigo" : "artigos"}</h2><span>${totalMin ? "≈ " + minTxt(totalMin) : ""}</span></div>
     ${list.length ? `<div class="list">${list.slice(0, f.show).map(row).join("")}</div>` : `<div class="empty">Nada encontrado.</div>`}
     ${list.length > f.show ? `<button class="btn more" type="button" id="more">Mostrar mais</button>` : ""}`;
+  $("#triOpen", root)?.addEventListener("click", openTriage);
   const q = $("#q", root);
   q.oninput = () => { f.q = q.value; f.show = 60; clearTimeout(renderPilha.h); renderPilha.h = setTimeout(() => { renderPilha(); const n = $("#q"); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }, 180); };
   $("[data-prio]", root).onclick = () => { f.prio = !f.prio; f.show = 60; renderPilha(); };
@@ -324,6 +410,102 @@ function row(x) {
   return `<button class="row tap" type="button" data-open="${x.id}">
     <span><span class="nm">${esc(x.t)}</span><span class="meta">${esc([byLine(x), fmtDate(x.c)].filter(Boolean).join(" · "))}</span></span>
     <span class="min">${x.s === "ongoing" ? "<b>LENDO</b>" : x.s === "high" ? "<b>PRIORIDADE</b>" : ""}${m ? minTxt(m) : ""}</span></button>`;
+}
+
+/* ================= TRIAGEM ================= */
+// validade: newsletter e rede social, 45 dias; o resto, 1 ano. Prioridades e o que está em leitura não vencem.
+function triageList() {
+  const keep = store.get(KEEP_KEY) || {};
+  return [...S.items.values()].filter((x) => x.s === "low" && days(x.c) > (NEWSY.has(x.ty) ? 45 : 365) && !(keep[x.id] > Date.now()))
+    .sort((a, b) => (NEWSY.has(b.ty) - NEWSY.has(a.ty)) || (a.c > b.c ? 1 : -1));
+}
+function openTriage() {
+  const x = triageList()[0];
+  if (!x) { closeSheet(); toast("Triagem em dia"); render(); return; }
+  openSheet(`<div class="tri"><div class="eyebrow">Triagem · faltam ${num(triageList().length)}</div><h2>${esc(x.t)}</h2>
+    <div class="by" style="color:var(--muted)">${esc([byLine(x), minTxt(mins(x)), "salvo em " + fmtDate(x.c)].filter(Boolean).join(" · "))}</div>
+    ${x.sum ? `<p class="sm">${esc(x.sum)}</p>` : ""}
+    <div class="btnrow"><button class="btn danger" type="button" id="tNo">Dispensar</button>
+      <button class="btn" type="button" id="tKeep">Manter</button>
+      <button class="btn primary" type="button" id="tUp">Prioridade</button></div>
+    <p class="cap" style="color:var(--muted);font-size:14px;margin-top:14px">Dispensar tira da pilha sem contar como lido. Manter guarda por mais 90 dias.</p></div>`, (root) => {
+    const act = (fn) => async () => {
+      $$("button", root).forEach((b) => (b.disabled = true)); haptic();
+      try { await fn(); saveItems(); render(); openTriage(); }
+      catch (e) { toast(e.message, true); $$("button", root).forEach((b) => (b.disabled = false)); }
+    };
+    $("#tKeep", root).onclick = act(async () => { const k = store.get(KEEP_KEY) || {}; k[x.id] = Date.now() + 90 * 864e5; store.set(KEEP_KEY, k); });
+    $("#tUp", root).onclick = act(async () => { await write("status", { id: x.id, s: "high" }); x.s = "high"; });
+    $("#tNo", root).onclick = act(async () => {
+      const r = await write("dismiss", { id: x.id }); S.items.delete(x.id);
+      toast("Dispensado", false, { label: "Desfazer", fn: async () => {
+        try {
+          if (r.queued && inQueue(r.qid)) dequeue(r.qid); else await api("undismiss", { id: x.id, s: "low" });
+          S.items.set(x.id, x); saveItems(); render(); if (!$("#sheet").hidden) openTriage();
+        } catch (e) { toast(e.message, true); }
+      } });
+    });
+  });
+}
+
+/* ================= NÚMEROS ================= */
+const isoOf = (d) => new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+const weekStart = () => { const d = new Date(); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return isoOf(d); };
+const yearAgo = () => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - 11); return isoOf(d); };
+const scoreNum = (s) => { const n = (String(s || "").match(/⭐/g) || []).length; return n ? n + (/½/.test(s) ? 0.5 : 0) : null; };
+async function loadRead(force) {
+  if (!S.read) { const c = await kv.get("read"); if (c) { S.read = c.items; S.readWhen = c.at; } }
+  if (!force && S.read && Date.now() - S.readWhen < 3e5) return;
+  const out = []; let cursor = null;
+  do { const r = await api("read?" + qs({ since: yearAgo(), cursor })); out.push(...r.items); cursor = r.next; } while (cursor);
+  S.read = out; S.readWhen = Date.now(); await kv.set("read", { items: out, at: S.readWhen });
+}
+function renderNumeros() {
+  const root = $("#v-numeros");
+  if (!renderNumeros.busy && (!S.read || Date.now() - S.readWhen > 3e5)) {
+    renderNumeros.busy = true; S.readErr = null;
+    loadRead().catch((e) => { S.readErr = e.message; S.readWhen = Date.now(); }).finally(() => { if (S.view === "numeros") renderNumeros(); renderNumeros.busy = false; });
+  }
+  if (!S.read) { root.innerHTML = `<div class="loadbar">${esc(S.readErr || "Somando suas leituras…")}</div>`; return; }
+  const all = S.read, wk = all.filter((x) => x.done >= weekStart()), mo = all.filter((x) => x.done.slice(0, 7) === todayISO().slice(0, 7));
+  const tot = (l) => l.reduce((n, x) => n + (mins(x) || 0), 0);
+  const sc = all.map((x) => scoreNum(x.sc)).filter(Boolean);
+  const stat = (v, k, n) => `<div class="card stat" style="margin:0"><div class="v">${v}</div><div class="k">${k}</div><div class="n">${n || "&nbsp;"}</div></div>`;
+  const bars = (rows) => { const mx = Math.max(1, ...rows.map((r) => r[1])); return `<div class="card"><div class="bars">${rows.map(([l, n]) => `<div class="barrow"><span class="lbl">${esc(l)}</span><span class="track"><i class="fill" style="width:${(n / mx) * 100}%"></i></span><b>${num(n)}</b></div>`).join("")}</div></div>`; };
+  const top = (fn) => { const m = new Map(); for (const x of all) for (const k of fn(x)) if (k) m.set(k, (m.get(k) || 0) + 1); return [...m].sort((a, b) => b[1] - a[1]).slice(0, 6); };
+  const months = []; const d = new Date(); d.setDate(1);
+  for (let i = 0; i < 12; i++) { const k = isoOf(d).slice(0, 7); months.push([`${MESES[d.getMonth()]} ${k.slice(2, 4)}`, all.filter((x) => x.done.startsWith(k)).length]); d.setMonth(d.getMonth() - 1); }
+  const pf = top((x) => [x.pf]), sh = top((x) => shelfNames(x, 9));
+  root.innerHTML = `
+    ${S.readErr ? `<p style="color:var(--muted);text-align:center">${esc(S.readErr)} Mostrando a última leitura guardada.</p>` : ""}
+    <div class="stats">${stat(num(wk.length), "nesta semana", minTxt(tot(wk) || null))}${stat(num(mo.length), "neste mês", minTxt(tot(mo) || null))}
+      ${stat(num(all.length), "em 12 meses", minTxt(tot(all) || null))}${stat(sc.length ? (sc.reduce((a, b) => a + b, 0) / sc.length).toLocaleString("pt-BR", { maximumFractionDigits: 1 }) : "–", "nota média", sc.length ? `${num(sc.length)} com nota` : "")}</div>
+    <button class="btn big" type="button" id="wk" style="margin-top:14px">Resumo da semana</button>
+    <div class="sect sm"><h2>Lidos por mês</h2></div>${bars(months)}
+    ${pf.length ? `<div class="sect sm"><h2>De onde você mais lê</h2></div>${bars(pf)}` : ""}
+    ${sh.length ? `<div class="sect sm"><h2>Temas</h2></div>${bars(sh)}` : ""}
+    ${all.length ? `<div class="sect sm"><h2>Últimos lidos</h2></div><div class="list">${all.slice(0, 15).map(readRow).join("")}</div>` : ""}`;
+  $("#wk", root).onclick = openWeek;
+  $$("[data-read]", root).forEach((b) => b.onclick = () => openReader(b.dataset.read));
+}
+const readRow = (x) => `<button class="row tap" type="button" data-read="${x.id}"><span><span class="nm">${esc(x.t)}</span><span class="meta">${esc([byLine(x), fmtDate(x.done)].filter(Boolean).join(" · "))}</span></span><span class="min">${scoreNum(x.sc) ? scoreNum(x.sc).toLocaleString("pt-BR") + " ★" : ""}</span></button>`;
+async function openWeek() {
+  openSheet(`<div class="eyebrow">Sua semana</div><div class="loadbar">Juntando ideias e grifos…</div>`);
+  const body = $("#sheetBody"), run = (openWeek.run = {});
+  try {
+    await loadRead(true);
+    const wk = S.read.filter((x) => x.done >= weekStart());
+    const arts = [];
+    for (const x of wk.slice(0, 12)) arts.push([x, await api("article?id=" + x.id).catch(() => null)]);
+    if (openWeek.run !== run || $("#sheet").hidden || !$(".loadbar", body)) return;
+    const hl = arts.reduce((n, [, a]) => n + (a?.highlights?.length || 0), 0);
+    body.innerHTML = `<div class="eyebrow">Sua semana</div>
+      <h2>${wk.length ? `${wk.length} ${wk.length === 1 ? "artigo lido" : "artigos lidos"}` : "Nada lido nesta semana ainda"}</h2>
+      ${wk.length ? `<div style="color:var(--muted)">${[minTxt(wk.reduce((n, x) => n + (mins(x) || 0), 0) || null), hl ? `${hl} ${hl === 1 ? "grifo" : "grifos"}` : ""].filter(Boolean).join(" · ")}</div>` : ""}
+      ${arts.map(([x, a]) => `<div class="card"><h3>${esc(x.t)}</h3><div class="cap">${esc([byLine(x), scoreNum(x.sc) ? scoreNum(x.sc).toLocaleString("pt-BR") + " ★" : ""].filter(Boolean).join(" · "))}</div>
+        ${a?.idea ? `<p style="margin:0 0 10px">${esc(a.idea)}</p>` : ""}${(a?.highlights || []).slice(0, 3).map((h) => `<div class="hl" style="margin-top:8px">${esc(h.text)}</div>`).join("")}</div>`).join("")}
+      ${wk.length > 12 ? `<p style="color:var(--muted)">E mais ${wk.length - 12}.</p>` : ""}`;
+  } catch (e) { if (openWeek.run === run) { closeSheet(); toast(e.message, true); } }
 }
 
 /* ================= folha ================= */
@@ -374,15 +556,20 @@ async function openReader(id) {
   setReading(true);
   if (!history.state?.reader) history.pushState({ reader: id }, "");
   const cached = await kv.get(artKey(id));
-  if (cached) showArticle(cached, true);
+  if (S.item?.id !== id) return;
+  if (cached) showArticle(withPending(cached, id), true);
   try {
-    const a = await api("article?id=" + id);
+    await flush();
+    const a = withPending(await api("article?id=" + id), id);
     kv.set(artKey(id), a);
     if (S.item?.id !== id) return;
     // só redesenha se algo mudou (grifos feitos em outro aparelho, por exemplo), para não pular a rolagem
     if (!cached || JSON.stringify(cached.highlights) !== JSON.stringify(a.highlights) || cached.body.length !== a.body.length) showArticle(a, !!cached);
     else S.art = a;
-    S.items.set(id, { ...x, ...pickItem(a) }); S.item = S.items.get(id);
+    // um artigo já lido (aberto pelos Números) não volta para a pilha
+    S.item = { ...x, ...pickItem(a), done: a.done };
+    if (a.s !== "done") S.items.set(id, S.item); else S.items.delete(id);
+    applyQueue(); drawEnd();
   } catch (e) {
     if (!cached) $("#rWrap").innerHTML = header(x) + `<div class="empty">${esc(e.message)}${x.u ? `<br><br><a class="btn" href="${esc(x.u)}" target="_blank" rel="noopener">Abrir o original</a>` : ""}</div>`;
   }
@@ -511,6 +698,10 @@ function openHighlight(h) {
     $("#hlDel", root).onclick = async (e) => {
       e.currentTarget.disabled = true;
       try {
+        if (h.qid && inQueue(h.qid)) {
+          dequeue(h.qid); S.art.highlights = S.art.highlights.filter((x) => x !== h);
+          kv.set(artKey(S.item.id), S.art); redrawMarks(); closeSheet(); toast("Grifo apagado"); return;
+        }
         if (!h.ids?.length) throw new Error("Ainda salvando este grifo. Tente em alguns segundos.");
         // era o último grifo: apaga também o título "Grifos" que a Pauta criou
         const last = S.art.highlights.length === 1 && S.art.grifosHead;
@@ -562,7 +753,13 @@ async function doHighlight(text, note) {
   const hid = "h" + (a.highlights.length - 1);
   markText(text, hid, true); bindMarks();
   try {
-    const r = await api("highlight", { id, text, note, hasGrifos: a.hasGrifos });
+    const r = await write("highlight", { id, text, note, hasGrifos: a.hasGrifos });
+    if (r.queued) {
+      if (inQueue(r.qid)) h.qid = r.qid;
+      kv.set(artKey(id), a); if (S.art === a) drawEnd();
+      toast("Grifo guardado, envio quando houver internet", false, { label: "Desfazer", fn: () => undoHighlight(h) });
+      return;
+    }
     h.ids = r.ids;
     if (r.head) { a.hasGrifos = true; a.grifosHead = r.head; h.head = r.head; }
     $$(`#rBody mark[data-h="${hid}"]`).forEach((m) => m.classList.remove("pending"));
@@ -575,7 +772,9 @@ async function doHighlight(text, note) {
 }
 async function undoHighlight(h) {
   try {
-    await api("unhighlight", { ids: [...(h.ids || []), ...(h.head ? [h.head] : [])] });
+    if (!S.art) throw new Error("Abra o artigo para apagar o grifo.");
+    if (h.qid && inQueue(h.qid)) dequeue(h.qid);
+    else     await api("unhighlight", { ids: [...(h.ids || []), ...(h.head ? [h.head] : [])] });
     if (h.head) { S.art.hasGrifos = false; S.art.grifosHead = null; }
     S.art.highlights = S.art.highlights.filter((x) => x !== h); kv.set(artKey(S.item.id), S.art);
     redrawMarks(); toast("Desfeito");
@@ -592,6 +791,7 @@ rd.addEventListener("scroll", () => {
   rd.classList.toggle("past", rd.scrollTop > 140);
   clearTimeout(rd.h);
   rd.h = setTimeout(() => {
+    if (!S.item) return;   // fechou antes de salvar
     const pos = store.get(POS_KEY) || {};
     pos[S.item.id] = { p, t: Date.now() }; store.set(POS_KEY, pos);
     // passou de 15%: está lendo de verdade → "ongoing" no Notion
@@ -610,6 +810,7 @@ function resume() {
   }
 }
 function closeReader() {
+  stopSpeech();
   S.art = null; S.item = null; $("#selbar").classList.remove("on");
   setReading(false); render();
 }
@@ -623,11 +824,57 @@ window.addEventListener("popstate", () => { if (S.art !== undefined && !$("#read
   rd.addEventListener("touchend", () => { if (x0 == null) return; rd.style.transition = ""; rd.style.transform = ""; if (dx > 90) $("#rBack").click(); x0 = null; });
 })();
 
+/* ---------- ouvir: a voz do próprio aparelho ---------- */
+const TTS = { on: false, run: 0, rate: 1, i: 0, els: [] };
+function stopSpeech() {
+  TTS.on = false; TTS.run++; window.speechSynthesis?.cancel();
+  $$(".speaking").forEach((e) => e.classList.remove("speaking")); $("#player").hidden = true;
+}
+function startSpeech() {
+  stopSpeech();
+  TTS.els = $$("#rBody p,#rBody li,#rBody blockquote,#rBody h2,#rBody h3,#rBody h4").filter((e) => e.textContent.trim());
+  if (!TTS.els.length) return toast("Não há texto para ouvir", true);
+  const from = rd.scrollTop > 140 ? TTS.els.findIndex((e) => e.getBoundingClientRect().bottom > 90) : 0;
+  TTS.i = Math.max(0, from); TTS.on = true;
+  $("#player").hidden = false; $("#plToggle").textContent = "Pausar";
+  speakBlock();
+}
+function speakBlock() {
+  const run = ++TTS.run; speechSynthesis.cancel();
+  $$(".speaking").forEach((e) => e.classList.remove("speaking"));
+  const el = TTS.els[TTS.i]; if (!el) { stopSpeech(); return; }
+  el.classList.add("speaking"); el.scrollIntoView({ block: "center", behavior: "smooth" });
+  // frases curtas: alguns navegadores cortam falas longas
+  const parts = el.textContent.match(/[^.!?…]+[.!?…]*\s*|[.!?…]+/g) || [el.textContent];
+  const lang = { pt: "pt-BR", en: "en-US", es: "es-ES" }[S.item?.lg] || "pt-BR";
+  const voice = speechSynthesis.getVoices().find((v) => v.lang.replace("_", "-") === lang);
+  let k = 0;
+  const next = () => {
+    if (run !== TTS.run) return;
+    if (k >= parts.length) { TTS.i++; speakBlock(); return; }
+    const u = new SpeechSynthesisUtterance(parts[k++]); u.lang = lang; u.rate = TTS.rate; if (voice) u.voice = voice;
+    const t0 = performance.now(), fail = () => { if (run === TTS.run) { stopSpeech(); toast("O aparelho não conseguiu ler em voz alta", true); } };
+    // aparelho sem voz "termina" na hora: para, em vez de correr até o fim do texto
+    u.onend = () => (u.text.trim().length > 12 && performance.now() - t0 < 60 ? fail() : next());
+    u.onerror = fail;
+    TTS.u = u; speechSynthesis.speak(u);
+  };
+  next();
+}
+$("#plStop").onclick = stopSpeech;
+$("#plToggle").onclick = () => {
+  // pausar recomeça do parágrafo atual: o pause() nativo falha no iPhone
+  if (TTS.on) { TTS.on = false; TTS.run++; speechSynthesis.cancel(); $("#plToggle").textContent = "Continuar"; }
+  else { TTS.on = true; $("#plToggle").textContent = "Pausar"; speakBlock(); }
+};
+$("#plRate").onclick = () => { const r = [1, 1.25, 1.5, 0.85]; TTS.rate = r[(r.indexOf(TTS.rate) + 1) % r.length]; $("#plRate").textContent = TTS.rate.toLocaleString("pt-BR") + "×"; if (TTS.on) speakBlock(); };
+
 /* ---------- menu do artigo ---------- */
 $("#rMenu").addEventListener("click", () => {
   const x = S.item; if (!x) return;
   openSheet(`<div class="eyebrow">${esc(x.pf || x.ty || "Artigo")}</div><h2>${esc(x.t)}</h2>
     <div class="list menu" style="margin-top:14px">
+      ${window.speechSynthesis && S.art ? `<button type="button" id="mSpeak">${icon("sound")}Ouvir</button>` : ""}
       ${x.u ? `<a href="${esc(x.u)}" target="_blank" rel="noopener">${icon("link")}Abrir o original</a>` : ""}
       ${navigator.share && x.u ? `<button type="button" id="mShare">${icon("share")}Compartilhar link</button>` : ""}
       ${x.s === "low" ? `<button type="button" data-s="high">${icon("up")}Marcar como prioridade</button>` : ""}
@@ -635,12 +882,13 @@ $("#rMenu").addEventListener("click", () => {
       ${x.s === "ongoing" ? `<button type="button" data-s="high">${icon("pause")}Parar de ler (volta para a pilha)</button>` : ""}
       ${x.s !== "done" ? `<button type="button" id="mDone">${icon("check")}Terminei</button>` : ""}
     </div>`, (root) => {
+    $("#mSpeak", root)?.addEventListener("click", () => { closeSheet(); startSpeech(); });
     $("#mShare", root)?.addEventListener("click", () => navigator.share({ title: x.t, url: x.u }).catch(() => {}));
     $("#mDone", root)?.addEventListener("click", () => { closeSheet(); setTimeout(openDone, 280); });
     $$("[data-s]", root).forEach((b) => b.onclick = async () => {
       const s = b.dataset.s;
       try {
-        await api("status", { id: x.id, s });
+        await write("status", { id: x.id, s });
         x.s = s; S.items.set(x.id, x); saveItems(); S.started = s === "ongoing";
         if (s !== "ongoing") { const pos = store.get(POS_KEY) || {}; delete pos[x.id]; store.set(POS_KEY, pos); }
         closeSheet(); toast(s === "high" ? "Prioridade" : s === "low" ? "Fora da prioridade" : "Ok");
@@ -668,15 +916,16 @@ function openDone() {
       const idea = $("#dIdea", root).value.trim();
       const prev = { s: x.s, sc: x.sc };
       try {
-        const r = await api("done", { id: x.id, score, idea });
+        const r = await write("done", { id: x.id, score, idea, date: todayISO() });
         haptic();
-        S.items.delete(x.id); saveItems();
+        S.items.delete(x.id); saveItems(); S.readWhen = 0;
         const pos = store.get(POS_KEY) || {}; delete pos[x.id]; store.set(POS_KEY, pos);
         closeSheet();
         if (history.state?.reader) history.back(); else closeReader();
-        toast("Lido · salvo no Notion", false, { label: "Desfazer", fn: async () => {
+        toast(r.queued ? "Lido, envio quando houver internet" : "Lido · salvo no Notion", false, { label: "Desfazer", fn: async () => {
           try {
-            await api("undo", { id: x.id, s: prev.s === "ongoing" ? "ongoing" : prev.s, sc: score ? prev.sc : undefined, ids: r.ids });
+            if (r.queued && inQueue(r.qid)) dequeue(r.qid);
+            else await api("undo", { id: x.id, s: prev.s === "ongoing" ? "ongoing" : prev.s, sc: score ? prev.sc : undefined, ids: (sent[r.qid] || r).ids });
             S.items.set(x.id, { ...x, s: prev.s, sc: prev.sc }); saveItems(); render(); toast("Desfeito");
           } catch (err) { toast(err.message, true); }
         } });
@@ -692,8 +941,8 @@ async function start() {
   const c = await kv.get("items");
   if (c) { S.items = new Map(c.items.map((x) => [x.id, x])); S.readAt = c.readAt; }
   const sh = await kv.get("shelves"); if (sh) S.shelves = sh.map;
-  go(S.view);
   sync(true);
+  go(S.view);
 }
 (function boot() {
   const linkKey = keyFromLink();

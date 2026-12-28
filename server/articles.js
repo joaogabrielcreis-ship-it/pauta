@@ -66,6 +66,23 @@ export async function items({ cursor, since }) {
   return { items: out, next, readAt };
 }
 
+// GET /read?since=AAAA-MM-DD&cursor= → o que foi lido desde então (tem data em Complete)
+export async function readList({ since, cursor }) {
+  if (!/^\d{4}-\d\d-\d\d$/.test(since || "")) throw err(400, "Falta a data.");
+  const out = [];
+  let next = cursor || null, n = 0;
+  do {
+    const page = await query(DS_ARTICLES, {
+      page_size: 100, sorts: [{ property: "Complete", direction: "descending" }],
+      filter: { and: [{ property: "Status", status: { equals: "done" } }, { property: "Complete", date: { on_or_after: since } }] },
+      ...(next ? { start_cursor: next } : {}),
+    });
+    out.push(...page.results.map(compact));
+    next = page.has_more ? page.next_cursor : null;
+  } while (next && ++n < PAGES_PER_CALL);
+  return { items: out, next };
+}
+
 // GET /shelves → { id: nome }
 export async function shelves() {
   const rows = await queryAll(DS_SHELVES);
@@ -167,10 +184,11 @@ export async function start({ id, from }) {
   return { ok: true, s: "ongoing" };
 }
 
-// POST /done {id, score, idea}: terminou
-export async function done({ id, score, idea }) {
+// POST /done {id, score, idea, date}: terminou (date: o dia em que leu, se a ação ficou guardada sem internet)
+export async function done({ id, score, idea, date }) {
   if (!id) throw err(400, "Falta o id.");
-  const props = { Status: P.status("done"), Complete: P.date(today()) };
+  const day = /^\d{4}-\d\d-\d\d$/.test(date || "") ? date : today();
+  const props = { Status: P.status("done"), Complete: P.date(day) };
   if (score) props.Score = P.select(score);
   await updatePage(id, props);
   let ids = [];
@@ -181,7 +199,7 @@ export async function done({ id, score, idea }) {
     ]);
     ids = res.results.map((b) => b.id);
   }
-  return { ok: true, ids, date: today() };
+  return { ok: true, ids, date: day };
 }
 
 // POST /undo {id, s, sc, ids}: volta status e nota de antes e apaga o que /done escreveu
@@ -198,5 +216,27 @@ export async function undo({ id, s, sc, ids }) {
 export async function setStatus({ id, s }) {
   if (!id || !["low", "high", "ongoing"].includes(s)) throw err(400, "Status inválido.");
   await updatePage(id, { Status: P.status(s) });
+  return { ok: true, s };
+}
+
+/* ---------- triagem ---------- */
+// dispensar = done SEM data em Complete, com uma marca em Notes: sai da pilha sem contar como lido
+const MARK = /\n?Dispensado na triagem em \d{4}-\d\d-\d\d/g;
+const notesOf = (pg) => (pg.properties.Notes?.rich_text || []).map((t) => t.type === "text"
+  ? { type: "text", text: { content: t.text.content.replace(MARK, ""), link: t.text.link }, annotations: t.annotations }
+  : { type: t.type, [t.type]: t[t.type], annotations: t.annotations }).filter((t) => t.type !== "text" || t.text.content);
+
+// POST /dismiss {id}
+export async function dismiss({ id }) {
+  if (!id) throw err(400, "Falta o id.");
+  const notes = notesOf(await getPage(id));
+  notes.push(...rt(`${notes.length ? "\n" : ""}Dispensado na triagem em ${today()}`));
+  await updatePage(id, { Status: P.status("done"), Notes: { rich_text: notes } });
+  return { ok: true };
+}
+// POST /undismiss {id, s}
+export async function undismiss({ id, s }) {
+  if (!id || !["low", "high", "ongoing"].includes(s)) throw err(400, "Status inválido.");
+  await updatePage(id, { Status: P.status(s), Notes: { rich_text: notesOf(await getPage(id)) } });
   return { ok: true, s };
 }

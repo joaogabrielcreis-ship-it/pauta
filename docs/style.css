@@ -411,3 +411,14 @@ button.barrow:active{opacity:.6}
 .menu > button{display:flex;align-items:center;gap:12px;width:100%;padding:14px 14px;font-size:16px;font-weight:500}
 .menu > a{display:flex;align-items:center;gap:12px;width:100%;padding:14px 14px;font-size:16px;font-weight:500;text-decoration:none}
 .menu svg.i{color:var(--accent)}
+
+/* ---------- fase 2: triagem, números, ouvir, envios pendentes ---------- */
+.player{position:fixed;z-index:62;left:50%;transform:translateX(-50%);bottom:max(18px,var(--safe-b));display:flex;gap:6px;padding:6px;border-radius:28px;width:max-content}
+.player[hidden]{display:none}
+.rbody .speaking{background:var(--accent-soft);border-radius:8px;box-shadow:0 0 0 6px var(--accent-soft)}
+.note2{width:100%;display:flex;justify-content:space-between;gap:12px;align-items:center;text-align:left;margin:4px 0 14px;font-size:15px}
+.note2 b{font-size:16px}.note2 small{display:block;color:var(--muted);font-size:14px;margin-top:2px}
+.note2 .go{color:var(--accent);font-weight:600;flex:none}
+.tri .btnrow{margin-top:16px}
+.tri .sm{font-size:16px;line-height:1.45;color:var(--ink2)}
+.barrow b{min-width:3em}

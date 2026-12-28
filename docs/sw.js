@@ -1,6 +1,6 @@
 // Guarda o app no aparelho para abrir rápido e sem internet.
 // Os dados vêm da função do Supabase e nunca passam por este cache (o app guarda a pilha e os artigos sozinho).
-const VERSION = "pauta-v1";
+const VERSION = "pauta-v2";
 const SHELL = ["./", "index.html", "style.css", "app.js", "manifest.webmanifest", "icons/icon.svg", "icons/icon-192.png"];
 
 self.addEventListener("install", (e) => {

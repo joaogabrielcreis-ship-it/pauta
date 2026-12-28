@@ -4,7 +4,7 @@ PWA (nome: Pauta) ligado à base **📰 Articles, Newsletters & Social Media** d
 do Safra (vinhos) e do Grifo (livros): o Notion continua sendo a fonte de tudo, e o app lê e grava direto lá.
 Os artigos entram pelo **Notion Clipper** (Safari) ou pela skill de salvar artigos; a Pauta é a parte de **ler**.
 
-**O que faz (fase 1)**
+**O que faz**
 - **Hoje**: você diz quanto tempo tem (5, 15, 30 min, 1 h+) e o clima (tanto faz, português, inglês, profundo);
   o app sugere 3 artigos, pesando prioridade (Status high/low) e frescor (newsletter envelhece em semanas,
   ensaio em meses). "Outra" troca a sugestão pelo resto do dia. "Do fundo da pilha" resgata uma prioridade antiga.
@@ -16,7 +16,13 @@ Os artigos entram pelo **Notion Clipper** (Safari) ou pela skill de salvar artig
 - **Terminei**: nota (Score), "a ideia principal em uma linha" (vai para "Minha leitura" no fim da página),
   Status done e Complete com a data. Tem Desfazer.
 - **Pilha**: busca e filtros (prioridade, idioma, tipo), ordem por recentes, curtos ou antigos.
-- Abre sem internet: a pilha e os artigos sugeridos ficam guardados no aparelho.
+- **Sem internet**: a pilha e os artigos sugeridos ficam no aparelho. Grifo, Terminei, prioridade e triagem feitos
+  sem conexão ficam guardados ("por enviar") e sobem quando a internet volta, com a data em que foram feitos.
+- **Triagem** (na Pilha): o que passou da validade (newsletter 45 dias, resto 1 ano; só Status low), um por vez.
+  Dispensar = Status done **sem** data em Complete e com "Dispensado na triagem em …" em Notes: não conta como lido.
+- **Números**: lidos na semana, no mês e em 12 meses, por mês, fonte e tema (só o que tem data em Complete).
+- **Sua semana**: lidos, ideias e grifos da semana; aos domingos aparece no topo do Hoje.
+- **Ouvir** (menu do artigo): lê em voz alta com a voz do próprio aparelho.
 
 ## Pastas
 ```
@@ -42,6 +48,7 @@ https://joaogabrielcreis-ship-it.github.io/pauta/
 Entrar sem digitar senha: `https://joaogabrielcreis-ship-it.github.io/pauta/#k=SUA_SENHA`, depois
 Compartilhar → Adicionar à Tela de Início. Esse link *é* a senha: não compartilhe.
 
-## Próximas fases
-2. Grifos dos artigos no banco do Grifo (busca por sentido e "Pergunte" cobrindo livros e artigos).
-3. Ouvir: artigo em áudio no feed do Fila; triagem com validade; Números; resumo de domingo.
+## Fora por enquanto
+- Grifos dos artigos no banco do Grifo (busca por sentido cobrindo livros e artigos).
+- Artigo em áudio no feed do Fila (exige um serviço de voz pago).
+- "Onde parei" é por aparelho; não sincroniza.
